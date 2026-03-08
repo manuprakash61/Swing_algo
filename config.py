@@ -145,6 +145,16 @@ SCALP_ATR_PERIOD = 7
 # Scalping does NOT require candle pattern (too slow for M1)
 SCALP_USE_CANDLE_CONFIRM = False
 
-# Only scalp during these UTC hours (avoid low-liquidity periods)
-# e.g. London+NY overlap: 12-16 UTC; London open: 07-10; NY open: 13-17
-SCALP_ACTIVE_HOURS = list(range(7, 18))   # 07:00–17:59 UTC
+# Only scalp during these UTC hours (Equiti UAE / GST = UTC+4)
+#
+# Session         UTC range    UAE (GST)
+# ─────────────── ──────────── ───────────────
+# Asian wind-down 03:00–07:00  07:00–11:00
+# London open     08:00–09:00  12:00–13:00
+# London          08:00–17:00  12:00–21:00  ← active
+# London+NY ovlp  13:00–17:00  17:00–21:00  ← best for scalping
+# NY session      13:00–22:00  17:00–02:00  ← active
+#
+# We scalp 08:00–22:00 UTC  →  12:00–02:00 GST (Equiti UAE platform hours)
+# This covers full London + NY while skipping the thin Asian pre-session.
+SCALP_ACTIVE_HOURS = list(range(8, 23))   # 08:00–22:59 UTC  (12:00–02:59 GST)
