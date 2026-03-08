@@ -81,10 +81,70 @@ ATR_PERIOD = 14
 USE_CANDLE_CONFIRM = True   # Require candle-pattern confirmation
 
 # ─── Execution ────────────────────────────────────────────────────────────────
-MAGIC_NUMBER  = 202501      # Unique ID for this bot's orders
-DEVIATION      = 10         # Max price deviation in points
-MAX_RETRIES    = 3          # Order retry attempts
+MAGIC_NUMBER       = 202501   # Unique ID for swing orders
+MAGIC_NUMBER_SCALP = 202502   # Unique ID for scalp orders
+DEVIATION          = 10       # Max price deviation in points
+MAX_RETRIES        = 3        # Order retry attempts
 
 # ─── Scanner ──────────────────────────────────────────────────────────────────
-SCAN_INTERVAL_SECONDS = 60   # How often to rescan all symbols (seconds)
-LOG_LEVEL = "INFO"           # DEBUG | INFO | WARNING | ERROR
+SCAN_INTERVAL_SECONDS       = 60   # Swing: rescan interval (seconds)
+SCALP_SCAN_INTERVAL_SECONDS = 10   # Scalp: rescan interval (seconds)
+LOG_LEVEL = "INFO"                 # DEBUG | INFO | WARNING | ERROR
+
+# ─── Mode ─────────────────────────────────────────────────────────────────────
+# Set either/both to True to enable that mode.
+ENABLE_SWING  = True    # Swing trading  (M15 signal / H1 trend / H4 range)
+ENABLE_SCALP  = True    # Scalping       (M1 signal  / M5 trend / M15 range)
+
+# ─── Scalping Settings ────────────────────────────────────────────────────────
+# Scalping uses its own tighter parameters and faster timeframes.
+
+# Timeframes
+SCALP_SIGNAL_TF = "M1"    # Entry timeframe
+SCALP_TREND_TF  = "M5"    # Trend filter
+SCALP_RANGE_TF  = "M15"   # Range/squeeze filter
+
+# Risk (smaller per trade — scalping fires more often)
+SCALP_RISK_PERCENT      = 0.5    # % balance per scalp trade
+SCALP_MAX_OPEN_TRADES   = 3      # Max simultaneous scalp positions
+SCALP_MAX_TRADES_SYMBOL = 1
+
+# SL/TP tighter than swing (faster moves, smaller targets)
+SCALP_SL_ATR_MULT    = 1.0   # SL = 1 × ATR(M1)
+SCALP_TP_ATR_MULT    = 1.5   # TP = 1.5 × ATR(M1)  (RR ~1.5)
+SCALP_TRAIL_ATR_MULT = 0.5   # Trail 0.5 × ATR
+
+SCALP_MIN_RR = 1.2
+
+# Faster indicator periods for M1 chart
+SCALP_EMA_FAST    = 9
+SCALP_EMA_SLOW    = 21
+SCALP_ADX_PERIOD  = 7
+SCALP_ADX_MIN     = 25      # Need stronger trend on M1
+
+SCALP_RSI_PERIOD      = 7
+SCALP_RSI_OVERBOUGHT  = 70
+SCALP_RSI_OVERSOLD    = 30
+
+SCALP_MACD_FAST   = 5
+SCALP_MACD_SLOW   = 13
+SCALP_MACD_SIGNAL = 4
+
+SCALP_STOCH_K    = 3
+SCALP_STOCH_D    = 2
+SCALP_STOCH_SLOW = 2
+SCALP_STOCH_OB   = 80
+SCALP_STOCH_OS   = 20
+
+SCALP_BB_PERIOD       = 10
+SCALP_BB_STD          = 2.0
+SCALP_BB_SQUEEZE_RATIO = 0.5   # Tighter squeeze threshold for M1
+
+SCALP_ATR_PERIOD = 7
+
+# Scalping does NOT require candle pattern (too slow for M1)
+SCALP_USE_CANDLE_CONFIRM = False
+
+# Only scalp during these UTC hours (avoid low-liquidity periods)
+# e.g. London+NY overlap: 12-16 UTC; London open: 07-10; NY open: 13-17
+SCALP_ACTIVE_HOURS = list(range(7, 18))   # 07:00–17:59 UTC

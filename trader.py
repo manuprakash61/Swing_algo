@@ -1,6 +1,9 @@
 """
-Main Trader Loop — orchestrates scanning, signal generation,
+Main Trader Loop — orchestrates swing + scalp scanning, signal generation,
 risk management, order execution, and position management.
+
+Both modes share the same MT5 connection and run in a single thread.
+Scalp cycles are nested inside the swing interval so they fire more often.
 """
 
 import logging
@@ -11,60 +14,63 @@ import config
 import mt5_client as mt5c
 import risk_manager as rm
 import strategy as strat
+import scalp_strategy as scalp
 
 log = logging.getLogger(__name__)
 
 
-# ── scanner ───────────────────────────────────────────────────────────────────
+# ══════════════════════════════════════════════════════════════════════════════
+# SWING helpers
+# ══════════════════════════════════════════════════════════════════════════════
 
-def scan_all_symbols(account: dict, all_positions: list[dict]) -> int:
-    """
-    Iterate every symbol. Analyse → validate → execute.
-    Returns number of new trades opened.
-    """
+def _swing_positions(all_positions: list[dict]) -> list[dict]:
+    return [p for p in all_positions if p["magic"] == config.MAGIC_NUMBER]
+
+
+def _scan_swing(account: dict, all_positions: list[dict]) -> int:
+    """Scan all symbols for swing signals. Returns count of trades opened."""
+    swing_pos = _swing_positions(all_positions)
     opened = 0
+
     for symbol in config.ALL_SYMBOLS:
         try:
             signal = strat.analyse_symbol(symbol)
             if signal is None:
                 continue
 
-            # Check position limits
-            if not rm.can_open_trade(symbol, all_positions):
+            if not rm.can_open_trade(symbol, swing_pos,
+                                      max_total=config.MAX_OPEN_TRADES,
+                                      max_per_symbol=config.MAX_TRADES_SYMBOL):
                 continue
 
-            # Risk:Reward gate
             if not rm.check_rr(signal.entry, signal.sl, signal.tp, signal.direction):
                 continue
 
-            # Calculate position size
-            lot = rm.calculate_lot_size(symbol, signal.sl_distance, account)
+            lot = rm.calculate_lot_size(symbol, signal.sl_distance, account,
+                                        risk_pct=config.RISK_PERCENT)
             if lot <= 0:
-                log.warning("%s lot size came out 0 — skip", symbol)
                 continue
 
-            # Margin check
             if not rm.margin_ok(symbol, lot, account):
                 continue
 
-            # Execute
             result = mt5c.open_trade(
                 symbol    = symbol,
                 direction = signal.direction,
                 volume    = lot,
                 sl        = signal.sl,
                 tp        = signal.tp,
-                comment   = f"AT:{signal.direction[0].upper()}",
+                comment   = f"SW:{signal.direction[0].upper()}",
+                magic     = config.MAGIC_NUMBER,
             )
             if result:
                 log.info(
-                    "✓ Trade opened | %s %s | vol=%.2f | SL=%.5f TP=%.5f | ticket=%s",
+                    "[SWING] ✓ %s %s vol=%.2f SL=%.5f TP=%.5f ticket=%s",
                     symbol, signal.direction.upper(), lot,
                     signal.sl, signal.tp, result.get("ticket"),
                 )
                 opened += 1
-                # Update local position list so limits count correctly
-                all_positions.append({
+                swing_pos.append({
                     "symbol": symbol, "ticket": result.get("ticket"),
                     "type": signal.direction, "volume": lot,
                     "open_price": signal.entry,
@@ -73,45 +79,131 @@ def scan_all_symbols(account: dict, all_positions: list[dict]) -> int:
                 })
 
         except Exception as exc:
-            log.error("Error analysing %s: %s", symbol, exc, exc_info=True)
+            log.error("[SWING] Error analysing %s: %s", symbol, exc, exc_info=True)
 
     return opened
 
 
-# ── position manager ──────────────────────────────────────────────────────────
+def _manage_swing(all_positions: list[dict]) -> None:
+    """Early exit + trailing stop for swing positions."""
+    swing_pos = _swing_positions(all_positions)
+    atr_map = _build_atr_map(swing_pos, config.SIGNAL_TF)
 
-def manage_positions(all_positions: list[dict], atr_map: dict) -> None:
-    """
-    For each open position:
-      1. Check early-exit conditions.
-      2. Update trailing stop.
-    """
-    for pos in list(all_positions):
+    for pos in list(swing_pos):
         symbol = pos["symbol"]
         try:
-            signal_bars = mt5c.get_bars(symbol, config.SIGNAL_TF, n=200)
-            if signal_bars is None:
+            bars = mt5c.get_bars(symbol, config.SIGNAL_TF, n=200)
+            if bars is None:
+                continue
+            if strat.should_exit_early(pos, bars):
+                if mt5c.close_trade(pos):
+                    all_positions[:] = [p for p in all_positions
+                                        if p["ticket"] != pos["ticket"]]
+                    log.info("[SWING] ✓ Early exit %s ticket=%d", symbol, pos["ticket"])
+        except Exception as exc:
+            log.error("[SWING] manage error %s: %s", symbol, exc, exc_info=True)
+
+    rm.update_trailing_stops(swing_pos, atr_map,
+                              trail_mult=config.TRAIL_ATR_MULT,
+                              tf=config.SIGNAL_TF)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# SCALP helpers
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _scalp_positions(all_positions: list[dict]) -> list[dict]:
+    return [p for p in all_positions if p["magic"] == config.MAGIC_NUMBER_SCALP]
+
+
+def _scan_scalp(account: dict, all_positions: list[dict]) -> int:
+    """Scan all symbols for scalp signals. Returns count of trades opened."""
+    scalp_pos = _scalp_positions(all_positions)
+    opened = 0
+
+    for symbol in config.ALL_SYMBOLS:
+        try:
+            signal = scalp.analyse_symbol(symbol)
+            if signal is None:
                 continue
 
-            # Early exit check
-            if strat.should_exit_early(pos, signal_bars):
-                if mt5c.close_trade(pos):
-                    all_positions.remove(pos)
-                    log.info("✓ Early exit closed | %s ticket=%d", symbol, pos["ticket"])
+            if not rm.can_open_trade(symbol, scalp_pos,
+                                      max_total=config.SCALP_MAX_OPEN_TRADES,
+                                      max_per_symbol=config.SCALP_MAX_TRADES_SYMBOL):
                 continue
+
+            if not rm.check_rr(signal.entry, signal.sl, signal.tp, signal.direction,
+                                min_rr=config.SCALP_MIN_RR):
+                continue
+
+            lot = rm.calculate_lot_size(symbol, signal.sl_distance, account,
+                                        risk_pct=config.SCALP_RISK_PERCENT)
+            if lot <= 0:
+                continue
+
+            if not rm.margin_ok(symbol, lot, account):
+                continue
+
+            result = mt5c.open_trade(
+                symbol    = symbol,
+                direction = signal.direction,
+                volume    = lot,
+                sl        = signal.sl,
+                tp        = signal.tp,
+                comment   = f"SC:{signal.direction[0].upper()}",
+                magic     = config.MAGIC_NUMBER_SCALP,
+            )
+            if result:
+                log.info(
+                    "[SCALP] ✓ %s %s vol=%.2f SL=%.5f TP=%.5f ticket=%s",
+                    symbol, signal.direction.upper(), lot,
+                    signal.sl, signal.tp, result.get("ticket"),
+                )
+                opened += 1
+                scalp_pos.append({
+                    "symbol": symbol, "ticket": result.get("ticket"),
+                    "type": signal.direction, "volume": lot,
+                    "open_price": signal.entry,
+                    "sl": signal.sl, "tp": signal.tp,
+                    "profit": 0, "magic": config.MAGIC_NUMBER_SCALP,
+                })
 
         except Exception as exc:
-            log.error("Error managing position %s ticket=%d: %s",
-                      symbol, pos.get("ticket"), exc, exc_info=True)
+            log.error("[SCALP] Error analysing %s: %s", symbol, exc, exc_info=True)
 
-    # Trailing stops (batch update)
-    rm.update_trailing_stops(all_positions, atr_map)
+    return opened
 
 
-# ── ATR snapshot ─────────────────────────────────────────────────────────────
+def _manage_scalp(all_positions: list[dict]) -> None:
+    """Early exit + trailing stop for scalp positions (M1 based)."""
+    scalp_pos = _scalp_positions(all_positions)
+    atr_map = _build_atr_map(scalp_pos, config.SCALP_SIGNAL_TF)
 
-def _build_atr_map(positions: list[dict]) -> dict:
-    """Get current ATR for each open symbol (for trailing stops)."""
+    for pos in list(scalp_pos):
+        symbol = pos["symbol"]
+        try:
+            bars = mt5c.get_bars(symbol, config.SCALP_SIGNAL_TF, n=100)
+            if bars is None:
+                continue
+            if scalp.should_exit_early(pos, bars):
+                if mt5c.close_trade(pos):
+                    all_positions[:] = [p for p in all_positions
+                                        if p["ticket"] != pos["ticket"]]
+                    log.info("[SCALP] ✓ Early exit %s ticket=%d", symbol, pos["ticket"])
+        except Exception as exc:
+            log.error("[SCALP] manage error %s: %s", symbol, exc, exc_info=True)
+
+    rm.update_trailing_stops(scalp_pos, atr_map,
+                              trail_mult=config.SCALP_TRAIL_ATR_MULT,
+                              tf=config.SCALP_SIGNAL_TF)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Shared utility
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _build_atr_map(positions: list[dict], timeframe: str) -> dict:
+    import indicators as ind
     atr_map = {}
     seen = set()
     for pos in positions:
@@ -119,25 +211,26 @@ def _build_atr_map(positions: list[dict]) -> dict:
         if sym in seen:
             continue
         seen.add(sym)
-        bars = mt5c.get_bars(sym, config.SIGNAL_TF, n=50)
+        bars = mt5c.get_bars(sym, timeframe, n=50)
         if bars is not None:
-            import indicators as ind
             df = ind.compute_all(bars)
             atr_map[sym] = float(df["atr"].iloc[-1])
     return atr_map
 
 
-# ── main loop ─────────────────────────────────────────────────────────────────
+# ══════════════════════════════════════════════════════════════════════════════
+# Main loop
+# ══════════════════════════════════════════════════════════════════════════════
 
 def run():
     """
-    Blocking main loop:
-      1. Connect to MT5.
-      2. Every SCAN_INTERVAL_SECONDS:
-           a. Refresh account info.
-           b. Manage existing positions (exit, trail).
-           c. Scan all symbols for new signals.
-      3. Sleep and repeat.
+    Unified main loop.
+
+    Structure (default config):
+      Every 10s  → scalp manage + scalp scan  (if ENABLE_SCALP)
+      Every 60s  → swing manage + swing scan  (if ENABLE_SWING)
+
+    Both modes run in a single thread using a sub-cycle counter.
     """
     logging.basicConfig(
         level   = getattr(logging, config.LOG_LEVEL),
@@ -145,54 +238,81 @@ def run():
         datefmt = "%Y-%m-%d %H:%M:%S",
     )
 
-    log.info("═" * 60)
-    log.info("  MT5 Algo Trader — starting up")
-    log.info("  Symbols : %d  |  Risk: %.1f%%  |  Max trades: %d",
-             len(config.ALL_SYMBOLS), config.RISK_PERCENT, config.MAX_OPEN_TRADES)
-    log.info("═" * 60)
+    modes = []
+    if config.ENABLE_SWING:
+        modes.append("SWING")
+    if config.ENABLE_SCALP:
+        modes.append("SCALP")
+
+    log.info("═" * 65)
+    log.info("  MT5 Algo Trader")
+    log.info("  Modes   : %s", " + ".join(modes) if modes else "NONE")
+    log.info("  Symbols : %d", len(config.ALL_SYMBOLS))
+    if config.ENABLE_SWING:
+        log.info("  Swing   : risk=%.1f%%  max=%d  SL×%.1f  TP×%.1f  TF=%s/%s/%s",
+                 config.RISK_PERCENT, config.MAX_OPEN_TRADES,
+                 config.SL_ATR_MULT, config.TP_ATR_MULT,
+                 config.SIGNAL_TF, config.TREND_TF, config.RANGE_TF)
+    if config.ENABLE_SCALP:
+        log.info("  Scalp   : risk=%.1f%%  max=%d  SL×%.1f  TP×%.1f  TF=%s/%s/%s  hrs=%s-%s UTC",
+                 config.SCALP_RISK_PERCENT, config.SCALP_MAX_OPEN_TRADES,
+                 config.SCALP_SL_ATR_MULT, config.SCALP_TP_ATR_MULT,
+                 config.SCALP_SIGNAL_TF, config.SCALP_TREND_TF, config.SCALP_RANGE_TF,
+                 config.SCALP_ACTIVE_HOURS[0], config.SCALP_ACTIVE_HOURS[-1])
+    log.info("═" * 65)
 
     if not mt5c.connect():
         log.critical("Cannot connect to MT5. Exiting.")
         return
 
+    scalp_interval  = config.SCALP_SCAN_INTERVAL_SECONDS
+    swing_interval  = config.SCAN_INTERVAL_SECONDS
+    # How many scalp cycles per swing cycle
+    scalp_per_swing = max(1, swing_interval // scalp_interval)
+
     try:
-        cycle = 0
+        cycle      = 0
+        scalp_tick = 0
+
         while True:
             cycle += 1
-            log.info("── Cycle %d  %s ──", cycle, datetime.now().strftime("%H:%M:%S"))
+            scalp_tick += 1
+            now = datetime.now().strftime("%H:%M:%S")
 
-            # ── account snapshot ──────────────────────────────────────
+            # ── account (re-read every scalp cycle) ───────────────────
             account = mt5c.get_account()
             if not account:
-                log.error("Failed to read account info — retrying next cycle")
-                time.sleep(config.SCAN_INTERVAL_SECONDS)
+                log.error("Cannot read account — skip cycle %d", cycle)
+                time.sleep(scalp_interval)
                 continue
 
-            log.info(
-                "Account: balance=%.2f  equity=%.2f  free_margin=%.2f  leverage=1:%d",
-                account["balance"], account["equity"],
-                account["free_margin"], account["leverage"],
-            )
-
-            # ── open positions ────────────────────────────────────────
+            # ── all positions (both swing + scalp) ────────────────────
             all_positions = mt5c.get_open_positions()
-            log.info("Open positions: %d", len(all_positions))
+            sw = len(_swing_positions(all_positions))
+            sc = len(_scalp_positions(all_positions))
+            log.info("── Cycle %d  %s  |  balance=%.2f  |  open: swing=%d scalp=%d ──",
+                     cycle, now, account["balance"], sw, sc)
 
-            # ── manage existing ───────────────────────────────────────
-            if all_positions:
-                atr_map = _build_atr_map(all_positions)
-                manage_positions(all_positions, atr_map)
-                # Refresh after possible exits
+            # ── scalp cycle ───────────────────────────────────────────
+            if config.ENABLE_SCALP:
+                _manage_scalp(all_positions)
                 all_positions = mt5c.get_open_positions()
+                n = _scan_scalp(account, all_positions)
+                if n:
+                    log.info("[SCALP] New trades: %d", n)
 
-            # ── scan for new entries ──────────────────────────────────
-            opened = scan_all_symbols(account, all_positions)
-            log.info("New trades this cycle: %d", opened)
+            # ── swing cycle (every Nth scalp cycle) ───────────────────
+            if config.ENABLE_SWING and scalp_tick >= scalp_per_swing:
+                scalp_tick = 0
+                _manage_swing(all_positions)
+                all_positions = mt5c.get_open_positions()
+                n = _scan_swing(account, all_positions)
+                if n:
+                    log.info("[SWING] New trades: %d", n)
 
-            log.info("Sleeping %ds...\n", config.SCAN_INTERVAL_SECONDS)
-            time.sleep(config.SCAN_INTERVAL_SECONDS)
+            time.sleep(scalp_interval)
 
     except KeyboardInterrupt:
-        log.info("Interrupted by user — shutting down.")
+        log.info("Interrupted — shutting down.")
     finally:
         mt5c.disconnect()
