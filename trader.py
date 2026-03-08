@@ -29,6 +29,10 @@ def _swing_positions(all_positions: list[dict]) -> list[dict]:
 
 def _scan_swing(account: dict, all_positions: list[dict]) -> int:
     """Scan all symbols for swing signals. Returns count of trades opened."""
+    if config.ONE_TRADE_AT_A_TIME and len(all_positions) > 0:
+        log.info("[SWING] Position active (%d open) — skip scan", len(all_positions))
+        return 0
+
     swing_pos = _swing_positions(all_positions)
     opened = 0
 
@@ -118,6 +122,10 @@ def _scalp_positions(all_positions: list[dict]) -> list[dict]:
 
 def _scan_scalp(account: dict, all_positions: list[dict]) -> int:
     """Scan all symbols for scalp signals. Returns count of trades opened."""
+    if config.ONE_TRADE_AT_A_TIME and len(all_positions) > 0:
+        log.info("[SCALP] Position active (%d open) — skip scan", len(all_positions))
+        return 0
+
     scalp_pos = _scalp_positions(all_positions)
     opened = 0
 

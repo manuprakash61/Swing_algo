@@ -96,6 +96,10 @@ LOG_LEVEL = "INFO"                 # DEBUG | INFO | WARNING | ERROR
 ENABLE_SWING  = True    # Swing trading  (M15 signal / H1 trend / H4 range)
 ENABLE_SCALP  = True    # Scalping       (M1 signal  / M5 trend / M15 range)
 
+# If True: no new trade (swing OR scalp) is opened while any position is active.
+# The bot waits until the current trade is fully closed before looking for the next.
+ONE_TRADE_AT_A_TIME = True
+
 # ─── Scalping Settings ────────────────────────────────────────────────────────
 # Scalping uses its own tighter parameters and faster timeframes.
 
