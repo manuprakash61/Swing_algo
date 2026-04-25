@@ -13,8 +13,13 @@ from datetime import datetime
 import config
 import mt5_client as mt5c
 import risk_manager as rm
-import strategy as strat
 import scalp_strategy as scalp
+
+# Select swing strategy at startup based on config flag
+if config.SWING_STRATEGY_MODE == "mean_reversion":
+    import mean_reversion_strategy as strat
+else:
+    import strategy as strat
 
 log = logging.getLogger(__name__)
 
@@ -257,7 +262,8 @@ def run():
     log.info("  Modes   : %s", " + ".join(modes) if modes else "NONE")
     log.info("  Symbols : %d", len(config.ALL_SYMBOLS))
     if config.ENABLE_SWING:
-        log.info("  Swing   : risk=%.1f%%  max=%d  SL×%.1f  TP×%.1f  TF=%s/%s/%s",
+        log.info("  Swing   : strategy=%s  risk=%.1f%%  max=%d  SL×%.1f  TP×%.1f  TF=%s/%s/%s",
+                 config.SWING_STRATEGY_MODE,
                  config.RISK_PERCENT, config.MAX_OPEN_TRADES,
                  config.SL_ATR_MULT, config.TP_ATR_MULT,
                  config.SIGNAL_TF, config.TREND_TF, config.RANGE_TF)

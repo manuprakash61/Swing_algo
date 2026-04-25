@@ -100,6 +100,22 @@ ENABLE_SCALP  = True    # Scalping       (M1 signal  / M5 trend / M15 range)
 # The bot waits until the current trade is fully closed before looking for the next.
 ONE_TRADE_AT_A_TIME = True
 
+# ─── Swing Strategy Selector ──────────────────────────────────────────────────
+# "classic"        → strategy.py          (EMA + MACD + Stochastic + ADX)
+# "mean_reversion" → mean_reversion_strategy.py  (BB mean-reversion + RSI + ATR)
+SWING_STRATEGY_MODE = "mean_reversion"
+
+# ─── Mean-Reversion Parameters ────────────────────────────────────────────────
+# Used when SWING_STRATEGY_MODE = "mean_reversion"
+# SL_ATR_MULT / TP_ATR_MULT / RSI_OVERSOLD / RSI_OVERBOUGHT are shared with classic.
+MR_EMA_FAST       = 50     # Fast EMA for trend direction on TREND_TF
+MR_EMA_SLOW       = 200    # Slow EMA for trend direction on TREND_TF
+MR_BB_PERIOD      = 20     # Bollinger Band period on SIGNAL_TF
+MR_BB_STD         = 2.0    # Bollinger Band standard deviation multiplier
+MR_RSI_PERIOD     = 14     # RSI period on SIGNAL_TF
+MR_ATR_PERIOD     = 14     # ATR period for SL/TP sizing
+MR_ATR_MIN_FILTER = 0.5    # Skip if ATR < this × 50-bar average (low volatility filter)
+
 # ─── Scalping Settings ────────────────────────────────────────────────────────
 # Scalping uses its own tighter parameters and faster timeframes.
 
